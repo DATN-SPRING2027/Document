@@ -37,17 +37,25 @@ Mỗi dịch vụ tuân thủ nguyên tắc **Đơn trách nhiệm (Single Respo
 ### 2.2. `svc_capture` (Daily Knowledge Capture & Worklogs)
 * **Vị trí source hiện tại:** `DATN_BE/src/services/capture/` và gateway `DATN_BE/src/gateway/`.
 * **Trách nhiệm:**
-  - Lưu Task Note có cấu trúc `title`, `accomplishments`, `approach`, `reason` gắn với một Task tồn tại; Task Note được xác nhận khi tạo và không cần Leader duyệt.
+  - Lưu Task Note có cấu trúc `title`, `accomplishments`, `approach`, `reason` (và canonical Markdown v2) gắn với một Task tồn tại; Task Note được xác nhận khi tạo và không cần Leader duyệt.
   - Quản lý Project Document với version bất biến và trạng thái `DRAFT`, `PENDING_REVIEW`, `APPROVED`, `CHANGES_REQUESTED`, `REJECTED`, `ARCHIVED`.
-  - Tạo kỳ Periodic Work Report cho Project Member đang active; Leader cấu hình tần suất `DAILY`, `EVERY_3_DAYS`, hoặc `WEEKLY`.
-  - Xác thực quyền từ IAM API và Task API theo phiên người dùng, Organization và Project scope. Không dùng FE permission làm hàng rào bảo mật.
-  - Chỉ phát integration event cho nguồn đã được duyệt; Task Note không tự động trở thành tri thức chính thức.
-* **Collections sở hữu:** `work_notes`, `project_documents`, `project_document_versions`, `work_reports`, `work_report_settings`; integration event dùng Capture outbox hiện có.
+  - Tạo kỳ Periodic Work Report (cả scope `MEMBER` và `LEADER`) cho thành viên đang active; cấu hình tần suất theo lịch dự án.
+  - Cung cấp trợ lý **Evidence-Grounded Periodic Work Report AI**:
+    - Auto-Draft từ bằng chứng Task (`svc_task` read-only contract) và `CONFIRMED` Task Notes qua `WorkNoteLlmSecurityGateway`.
+    - Async Drift & Contradiction Verification bất đồng bộ có retry khi submit báo cáo (tách biệt độ trễ lấy bằng chứng khỏi phản hồi submit, gắn chặt kết quả theo `reportVersion` + `verificationId`, phân biệt trạng thái lỗi `EVIDENCE_UNAVAILABLE` / `FAILED` / `BLOCKED_SENSITIVE_DATA`).
+    - Period Pulse & Leader Draft Seed cho `Leader`/`Manager` với tỷ lệ nộp tổng hợp toàn kỳ trong MongoDB và gom cụm điểm nghẽn theo vector embedding.
+  - Xác thực quyền từ IAM API và Task API theo phiên người dùng, Organization và Project scope; dùng chung quy tắc đọc báo cáo giữa `WorkNotesService` và `WorkReportAiService` (Leader chỉ đọc báo cáo `LEADER` của chính mình). Không dùng FE permission làm hàng rào bảo mật.
+  - Chỉ phát integration event cho nguồn đã được duyệt; khi đồng bộ `WORK_REPORT` đã `APPROVED` sang SAG, chỉ gắn `ATTACHED_TO_TASK` từ kết quả kiểm chứng `COMPLETED` của đúng `reportVersion` đã duyệt, kèm luồng `KNOWLEDGE_SOURCE_REPLACED` (`AI_VERIFICATION_TASK_LINKS_ENRICHED`) idempotent nếu kiểm chứng hoàn tất sau thời điểm duyệt. Task Note không tự động trở thành tri thức chính thức.
+* **Collections sở hữu (`continuum_capture`):** `work_notes`, `work_note_versions`, `project_documents`, `project_document_versions`, `work_reports` (gồm `provenance.aiVerification`), `work_report_versions`, `work_report_ai_verifications` (kèm 2 additive indexes `work_report_ai_verifications_report_latest`, `work_report_ai_verifications_report_version`), `work_report_settings`; integration event dùng Capture `outbox_events` hiện có.
+* **Triển khai tách service, lưu giữ dữ liệu & rollback:**
+  - Trong triển khai tách microservice (`docker-compose.microservices.yml` và Helm `charts/continuum-ai/templates/domain-services.yaml`), `svc_capture` được cấp `IAM_SERVICE_URL` và `TASK_SERVICE_URL` để gọi nội bộ `/internal/tasks/projects/:projectId/work-report-evidence`; khi thiếu cấu hình hoặc Task API lỗi, kiểm chứng trả trạng thái `EVIDENCE_UNAVAILABLE` riêng thay vì chấm từ snapshot rỗng.
+  - Triển khai index cộng thêm, lưu giữ dữ liệu kiểm chứng theo phiên bản và rollback ứng dụng tương thích ngược xem chi tiết tại [`database-design/02_SVC_CAPTURE_SCHEMA.md`](../database-design/02_SVC_CAPTURE_SCHEMA.md).
 * **API Endpoints chính:**
   - `GET|POST /api/v1/capture/projects/:projectId/tasks/:taskId/notes`, `GET|PATCH|DELETE .../notes/:noteId`, cùng `GET /api/v1/capture/projects/:projectId/work-notes` và `GET .../work-notes/:noteId`.
   - `GET|POST /api/v1/capture/projects/:projectId/documents`, `GET|PATCH .../documents/:documentId`, `PUT|GET .../documents/:documentId/file`, cùng `submit`, `approve`, `request-changes`, `reject`, `archive`.
   - `GET|PATCH /api/v1/capture/projects/:projectId/work-report-settings`.
   - `GET|POST /api/v1/capture/projects/:projectId/work-reports`, `GET|PATCH .../work-reports/:reportId`, cùng `submit`, `approve`, `request-changes`, `reject`.
+  - `POST /api/v1/capture/projects/:projectId/work-reports/:reportId/ai/auto-draft`, `GET /api/v1/capture/projects/:projectId/work-reports/:reportId/ai/verification`, `POST .../ai/verification/run`, `GET|POST /api/v1/capture/projects/:projectId/work-reports/ai/period-pulse(/refresh)`.
   - Hợp đồng OpenAPI: `DATN_BE/docs/openapi/work-note-v1.openapi.yaml`.
 
 ---
