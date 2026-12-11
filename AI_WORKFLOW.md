@@ -281,3 +281,38 @@ Mỗi lần bàn giao, AI phải nêu:
 - trạng thái push và xác nhận chưa merge;
 - lệnh push thủ công nếu branch sẵn sàng nhưng chưa được push;
 - PR/Jira/team notification còn chờ người dùng thực hiện.
+
+## 11. WorkNote cross-repository authorization (2026-12-11)
+
+The WorkNote live-QA remediation is an explicitly scoped implementation task
+covering `DATN-BE`, `DATN-FE`, and the Document repository's authority records. Its
+governance-only changes must be reviewed in separate repository PRs before any
+application source is changed. Implementation may begin only after all required
+governance PRs are merged and the task baseline selection is recorded against
+the exact revisions of all three repositories. The selected revisions and
+their cross-repository evidence are recorded in
+[`research-docs/WorkNote-Agent/2026-12-11-governance-authorization.md`](research-docs/WorkNote-Agent/2026-12-11-governance-authorization.md).
+
+When those gates are met, the authorized WorkNote scope is limited to the
+existing cadence/scheduling and reminder behavior; WorkNote Agent proposal,
+clarification, reset, context, security gateway and Assessment flows; editor
+preview/apply/undo/redo and selection; shared Document/Work Report editor save
+and draft behavior; and WorkNote version history/restore. The permitted source
+areas are `DATN-BE/src/services/capture/**`, relevant
+`DATN-BE/src/gateway/gateway-capture.*`, `DATN-BE/scripts/work-note-agent/**`
+and affected tests; and `DATN-FE/src/components/work-notes/**`, related
+WorkNote-specific queries/hooks and affected tests. Changes outside these
+areas require a separate scope authorization. Product behavior remains bound
+to accepted WorkNote contracts and the explicit task decisions recorded in the
+Document authorization record.
+
+This authorization does not approve a new API contract, schema/model/index,
+collection, migration, security trust boundary, cross-service ownership
+change, SAG production side effect, or data repair. Existing API contract-first
+and database PR rules continue to apply. QA must use isolated QA identities,
+project and data; no real/shared records may be changed, and permanent deletion
+is prohibited. Existing branch protection, review, CI, no-merge and no-bypass
+rules remain unchanged. The task requester identifies as the project Leader;
+this records their direct task authorization only and does not imply approval
+by another Product, Security, Architecture, Platform, Runtime, repository or
+database authority.
