@@ -16,7 +16,7 @@
 
 — DaNang, September 2026 —
 
-> **Governance amendment — 2026-10-02:** This approved access model supersedes conflicting role and Project-create statements in this September report. `PLATFORM_OPERATOR` is a platform-scoped actor; it provisions Organizations, bootstraps the first Organization Admin, and monitors platform health/configuration, but receives no default Organization membership or internal-content access. `ADMIN` manages Organization users/membership, roles/scopes and Organization settings, but receives no default confidential-content access. `TEAM_LEADER` manages only explicitly assigned Project/Team scope. `MEMBER` works within active membership, assigned scope and resource ACL. `OrganizationMembership=ACTIVE` is authoritative for Organization Context. Any authenticated User with active membership in the trusted matching Organization may create a `PRIVATE` Project; no role or `project.create` grant is required, and the creator receives active Project Membership plus project-scoped `MEMBER` assignment. See the current [Actors, Roles & Permissions](../../research-docs/02_ACTORS_ROLES_AND_PERMISSIONS.md), [Organization and Workspace Access Contract Readiness](../../research-docs/Workspace/00-organization-and-access-contract-readiness.md) and the approved BE decision records for DEC-016 and Project Foundation. Detailed action-level permissions, invitation/lifecycle states and any retained non-Project-create capability grants remain subject to their own contract decisions.
+> **Governance & Research Validation Amendments (`2026-10-02` & `2026-12-14`):** This approved access model supersedes conflicting legacy role and Project-create statements in this September report. `PLATFORM_OPERATOR` is a platform-scoped actor; it provisions Organizations, bootstraps the first Organization Admin, and monitors platform health/configuration, but receives no default Organization membership or internal-content access. `ADMIN` manages Organization users/membership, roles/scopes and Organization settings, but receives no default confidential-content access. `TEAM_LEADER` manages only explicitly assigned Project/Team scope. `MEMBER` works within active membership, assigned scope and resource ACL. `OrganizationMembership=ACTIVE` is authoritative for Organization Context. Any authenticated User with active membership in the trusted matching Organization may create a `PRIVATE` Project; no role or `project.create` grant is required, and per the `2026-10-20` Project MVP Contract V1 (`BR-07` and live `DATN_BE@c6ccc57`), the creator receives active Project Membership plus project-scoped **`TEAM_LEADER`** assignment atomically. Legacy V1 Audio Interview (`WS /ws/handover` + Whisper) and Successor Learning Path sections below are superseded by Wave 2 Handover V2 (`auto-bundle/preflight`, `offboarding-summary`, `postAcceptanceWorkspace`). See [Actors, Roles & Permissions](../../research-docs/02_ACTORS_ROLES_AND_PERMISSIONS.md) and [Wave 3.5 SAG Hardening & Errata](../../research-docs/Workspace/21-wave35-sag-hardening-and-errata.md).
 
 ---
 
@@ -43,6 +43,7 @@
 | 22/09/2026 | A | [All Members] | Add use case diagrams and screen flows |
 | 22/09/2026 | A | [All Members] | Add functional requirements for all modules |
 | 02/10/2026 | M | [All Members] | Amend governance hierarchy, Organization Context, confidential-content boundary, and Project creation rule; this amendment supersedes conflicting grant-based Project requirements below |
+| 14/12/2026 | M | Wave 3.5 Research Sync (`bench-docs`) | Apply Wave 3/3.5 factual errata: align creator bootstrap to `TEAM_LEADER` (`BR-07`), mark V1 Audio Interview/Learning Path superseded by Wave 2 Handover V2, replace unimplemented mTLS (`L1313`) with `X-SAG-BFF-Service-Token + JWT`, disclose matched `n=77` `TTFVAD` vs `n=120` all-attempts latency (`L1361`), and specify Application SQL + Pre-ANN Qdrant ACL with `GAP-SEC-01/02/07` (`L1372`) |
 
 ---
 
@@ -52,7 +53,7 @@
 
 Continuum AI is an AI-powered platform designed to solve the critical problem of **knowledge loss** when team members leave a software project, change teams, or transfer responsibilities. Unlike traditional documentation tools, Continuum AI provides a structured workflow that captures, verifies, maintains, and transfers knowledge continuously throughout the project lifecycle.
 
-Continuum owns the canonical task lifecycle through its Task API. Work Notes and handover workflows may reference a task by `taskId`; they do not synchronize their canonical tasks from Jira. The platform uses AI (Gemini/OpenAI) for knowledge extraction and evidence-grounded question answering, and supports handover workflows with audio interviews and successor learning paths.
+Continuum owns the canonical task lifecycle through its Task API. Work Notes and handover workflows may reference a task by `taskId`; they do not synchronize their canonical tasks from Jira. The platform uses external OpenAI-compatible LLMs and embeddings via the SAG AI Engine for evidence-grounded question answering, and supports structured Wave 2 Handover V2 workflows (auto-bundle preflight, offboarding summaries, multi-turn handover Q&A, and scoped confirmation; earlier V1 audio-interview and learning-path drafts are superseded).
 
 **Key capabilities:**
 - Continuous daily knowledge capture linked to Continuum-owned work context
@@ -148,8 +149,8 @@ Continuum owns the canonical task lifecycle through its Task API. Work Notes and
 | 38 | Initiate Handover | Team Leader assigned to the relevant Project/Team, or another explicitly scoped actor | Starts a handover within authorized scope when a member departs or transfers responsibility. |
 | 39 | View Handover Package | Team Leader within scope, or assigned Successor | Views only the handover package and evidence authorized for that actor. |
 | 40 | Sign-off Handover Item | Team Leader within assigned scope or explicitly authorized reviewer | Confirms an item only when explicitly authorized; Admin role alone is not sufficient. |
-| 41 | Audio Interview Recording | Team Leader | Conducts an audio interview via WebSocket streaming, which is stored in Cloudflare R2 and transcribed via Whisper API. |
-| 42 | View Successor Learning Path | Member (Successor) | Views the auto-generated learning path tailored for the successor's onboarding scope. |
+| 41 | Audio Interview Recording *(Superseded — V1 Draft)* | Team Leader | *[Superseded by Wave 2 Handover V2 (`auto-bundle/preflight`, `offboarding-summary`, and structured successor Q&A); `WS /ws/handover` and Whisper audio transcription are not deployed in production.]* |
+| 42 | View Successor Learning Path *(Superseded — V1 Draft)* | Member (Successor) | *[Superseded by Wave 2 Handover V2 `postAcceptanceWorkspace` and scoped handover package review.]* |
 | 43 | Upload Document | Project/Team member with applicable scope and upload policy | Uploads an authorized source via a time-limited upload URL for ingestion. |
 | 44 | View Documents | Project/Team member with applicable scope and source ACL | Browses only documents authorized by membership, scope and ACL. |
 | 45 | View Ingestion Status | Source owner or separately authorized actor | Checks processing status without exposing restricted source content. |
@@ -274,7 +275,7 @@ This table is a high-level screen map, not the final action-level permission mat
 |---|--------|-------------|
 | 1 | users | Represents a system user account with email, password hash (Bcrypt 12 rounds), full name, avatar, status (ACTIVE/SUSPENDED/PENDING_INVITE), and optional 2FA configuration. |
 | 2 | organizations | Represents a top-level organization (multi-tenant) with name, slug, plan (FREE/ENTERPRISE), and settings. |
-| 3 | projects | Represents a Project within an Organization. Created by any authenticated User with `OrganizationMembership=ACTIVE` in the matching trusted Organization Context; starts `PRIVATE`, with creator Project Membership and project-scoped `MEMBER` assignment bootstrapped atomically. |
+| 3 | projects | Represents a Project within an Organization. Created by any authenticated User with `OrganizationMembership=ACTIVE` in the matching trusted Organization Context; starts `PRIVATE`, with creator Project Membership and project-scoped `TEAM_LEADER` assignment bootstrapped atomically (`BR-07`, `2026-10-20` Project MVP Contract V1). |
 | 4 | teams | Represents a team within a project. Contains name, code, and references to organization and project. |
 | 5 | work_notes | Represents a daily work note capturing What/How/Why, blockers, next steps, and evidence. Linked to author, project and team, with an optional logical `taskId` reference to the Continuum Task API. Status: DRAFT or CONFIRMED. |
 | 6 | knowledge_objects | Represents a verified knowledge item with title, domain, category, content, lifecycle status (PROPOSED → UNDER_REVIEW → VERIFIED → ACTIVE → SUPERSEDED → DEPRECATED), version tracking, validity period, and review cadence. |
@@ -595,7 +596,7 @@ This table is a high-level screen map, not the final action-level permission mat
 1. Validate the authenticated subject, trusted Organization Context and active Organization Membership.
 2. Validate project name and code uniqueness within the Organization.
 3. Create the Project with `visibility=PRIVATE` and its Organization reference.
-4. In the same transaction, create the creator's `ACTIVE` Project Membership and project-scoped `MEMBER` RoleAssignment.
+4. In the same transaction, create the creator's `ACTIVE` Project Membership and project-scoped `TEAM_LEADER` RoleAssignment (`BR-07`, `2026-10-20` Project MVP Contract V1).
 5. Record the existing project-create audit event with Project and bootstrap references.
 
 **Screen layout:**
@@ -612,7 +613,7 @@ This table is a high-level screen map, not the final action-level permission mat
 
 **Business Rules:**
 - Every newly created Project starts `PRIVATE`.
-- The creator is atomically added as an active Project Member and receives only the project-scoped `MEMBER` assignment.
+- The creator is atomically added as an active Project Member and receives the project-scoped `TEAM_LEADER` assignment (`BR-07`).
 - Creation does not make the creator a Team Leader, Organization Admin, Project owner or Team, and grants no access to other Projects.
 - Organization Admin and Platform Operator roles do not grant access to Project content; content checks remain membership/scope/ACL based.
 
@@ -1115,7 +1116,9 @@ The Task use cases, exact field/status lifecycle, role-action matrix, API payloa
 
 ---
 
-#### 3.8.2 Audio Interview Recording
+#### 3.8.2 Audio Interview Recording *(Historical V1 Draft — Superseded by Wave 2 Handover V2)*
+
+> **Errata Notice (`2026-12-14`):** Retained for historical SRS traceability only. The production `DATN_BE@c6ccc57` & `DATN_FE@1b4b5a1` runtime implements **Wave 2 Handover V2** (`auto-bundle/preflight`, `offboarding-summary`, `postAcceptanceWorkspace`, and multi-turn SAG handover Q&A); `WS /ws/handover` audio streaming and Whisper transcription are not implemented in the deployed system.
 
 **Function trigger:** Team Leader clicks "Start Interview" in the handover package.
 
@@ -1299,7 +1302,7 @@ The Task use cases, exact field/status lifecycle, role-action matrix, API payloa
 | Database | Technology | Purpose |
 |----------|-----------|---------|
 | **Primary Database** | MongoDB 7.0 (3-Node Replica Set) | Source of Truth for all business entities, lifecycle, permissions, tasks (`continuum_task`), and audit logs. Each bounded domain owns its dedicated logical database (Database-per-Service pattern). |
-| **Vector Store** | Qdrant (Per-Project Hybrid Collections) | Mandatory production vector index storing 1024-d Dense Cosine embeddings and native BM25 Sparse (`Modifier.IDF`) vectors per project (`search_units_{project_id}`, `routing_tree_{project_id}`, `session_units_{project_id}`), replacing earlier LanceDB/`pgvector` prototypes. |
+| **Vector Store** | Qdrant (Per-Project Hybrid Collections) | Mandatory production vector index storing 1024-d Dense Cosine embeddings and native BM25 Sparse (`Modifier.IDF`) vectors per project (`search_units_{project_id}`, `routing_tree_{project_id}`, `session_units_{project_id}`), replacing earlier prototype vector-store proposals (see `research-docs/Workspace/21-wave35-sag-hardening-and-errata.md`). |
 | **SAG Post-Extraction Storage** | PostgreSQL 16 (`sag` schema) | Relational store for SAG documents, versions, `SourceProjectMapping` ACLs, C99 DP `SearchUnit`s, deterministic E0/E1 `DenseGraph`, Leiden routing trees, and 3D Universe layouts (SQLite dev/test only). |
 | **Cache & Session** | Redis 7.2 (`maxmemory-policy noeviction`) | Distributed L2 cache, token blacklist (<1ms check), distributed scheduler leases, BullMQ queues, and Pub/Sub for real-time notifications. |
 
@@ -1308,9 +1311,9 @@ The Task use cases, exact field/status lifecycle, role-action matrix, API payloa
 | API | Technology | Purpose |
 |-----|-----------|---------|
 | **REST API** | NestJS with OpenAPI/Swagger | Primary API for all CRUD operations, authentication, and management. Base path: `/api/v1/`. |
-| **WebSocket** | NestJS Raw WebSocket Gateway (`ws-ticket`) | Real-time team chat and notifications (Redis Pub/Sub `<BULLMQ_PREFIX>:notification.realtime.v1`), plus audio streaming for handover interviews (replaces earlier Socket.IO draft). |
-| **SSE (Server-Sent Events)** | NestJS | Streaming AI chat responses with real-time token delivery. |
-| **Internal API** | FastAPI (Python) with mTLS | SAG AI Engine endpoints for parsing, indexing, hybrid search, and LLM generation. |
+| **WebSocket** | NestJS Raw WebSocket Gateway (`ws-ticket`) | Real-time team chat and notifications (Redis Pub/Sub `<BULLMQ_PREFIX>:notification.realtime.v1`); earlier Socket.IO and V1 handover audio-streaming drafts are superseded. |
+| **SSE (Server-Sent Events)** | NestJS | Streaming AI chat responses with real-time verified delivery. |
+| **Internal API** | FastAPI (Python) via `X-SAG-BFF-Service-Token` + Signed JWT Principal Assertion | SAG AI Engine endpoints for parsing, indexing, hybrid search, and LLM generation over private internal network *(mTLS planned as future production hardening; not yet deployed in `sag@103df40` / `DATN_BE@c6ccc57`)*. |
 
 #### 4.1.3 Frontend Interfaces
 
@@ -1358,7 +1361,7 @@ The Task use cases, exact field/status lifecycle, role-action matrix, API payloa
 
 - **API Response Time:** 95th percentile response time under 500ms for standard CRUD operations.
 - **Token Blacklist Check:** Redis-based JWT validation under 1ms.
-- **Chat Response (Streaming TTFT vs. End-to-End Verification):** Target Time-To-First-Token (TTFT) under **2–3 seconds** in live streaming SSE mode (`MESSAGE_DELTA` incremental streaming with `decision_provider="disabled"` default), with asynchronous/post-stream grounding verification (`SAG-PERF-002`). *Note:* Pre-remediation buffered benchmarks that waited for full answer generation plus synchronous entailment checks prior to emitting the first byte observed `6.2s–15.3s` p50 latency; live benchmark reports distinguish streaming TTFT from full end-to-end verified latency.
+- **Chat Response (Streaming TTFT vs. End-to-End Verification):** Target Time-To-First-Token (TTFT) under **2–3 seconds** in live streaming SSE mode (`MESSAGE_DELTA` incremental streaming with `decision_provider="disabled"` default), with asynchronous/post-stream grounding verification (`SAG-PERF-002`). *Wave 3 Live Measurement (`EXP-RET-FULL-LIVE-20261213` & `EXP-E2E-STAGE4C-LIVE-20261213`, `sag@103df40`, `0/465` latency-invariant violations):* Pure retrieval meets `< 2s` p95 (`Cold p50 = 869.1 ms`, `p95 = 1,675.2 ms`; `Warm p50 = 255.1–324.0 ms`), whereas post-verification buffered SSE recorded on **Search `B6` matched answered subset (`n=77`):** `TTFVAD p50 = 5.60s` (`5,601.2 ms`) `<=` matched `E2E p50 = 5.60s` (`5,602.0 ms`) — compared against **all-attempts (`n=120`, including `43` fast `no_answer` refusals without text delta):** `E2E p50 = 5.26s` (`5,262.4 ms`, `p95 = 11.36s`) — and on **`Agent_Full` (`n=30`):** matched `TTFVAD p50 = 17.26s` (`17,264.3 ms`) `<=` `E2E p50 = 17.27s` (`17,267.8 ms`; `11.86s` without Claim Critic). *Wave 3.5 `C3` Update (`EXP-W35-C3-LIVE`, `$0.00` live retrieval + offline replays):* Live `C3` retrieval attains `Warm p50 = 249.7 ms / p95 = 1,063.7 ms` (`Cold p50 = 249.7 ms / p95 = 1,100.7 ms`), while `W35-08` (`DEC-W35-004`) keeps safe default buffered answer emission (`0` unverified wire bytes) paired with immediate non-sensitive `stream.progress` phase events, opt-in verified sentence-block progressive mode, and canonical 6-field monotonic `timings`; `W35-06`/`W35-07` offline replays lift `B6` Fast-Pass to `14/77 (18.2%)` (`0%` false fast-pass), Agent `API AbstF1` to `0.909`, and Search citation recovery to `45/77 (58.4%)` (live paid E2E latency re-measurement remains `BLOCKED_BY_PAID_API_APPROVAL`; see `research-docs/Workspace/21-wave35-sag-hardening-and-errata.md`).
 - **File Upload:** Direct-to-R2 upload via presigned URL to minimize backend CPU usage.
 - **Pagination:** All list endpoints support pagination with configurable page size (default: 20, max: 100).
 - **Caching:** Redis L2 cache with SingleFlight pattern to prevent thundering herd.
@@ -1369,7 +1372,7 @@ The Task use cases, exact field/status lifecycle, role-action matrix, API payloa
 - **Authentication:** JWT-based with access token (15min) and refresh token rotation (7 days).
 - **Password Storage:** Bcrypt 12 rounds for all password hashes.
 - **Two-Factor Authentication:** Optional TOTP-based 2FA.
-- **Pre-Retrieval ACL:** Permission filtering before vector database retrieval to prevent data leakage.
+- **Pre-Retrieval ACL:** Application-level SQL scope resolution + Pre-ANN Qdrant payload permission filtering before vector similarity scoring to prevent cross-tenant data leakage *(Wave 3 Stage 4B `EXP-SEC-PHASE-E-LIVE-20261213` live verified `100.0%` ABR on `44/44` Core-7 + `11/11` synthetic DENY probes with `0.0%` leakage across `B1..B5`, `0.0%` FDR, `29.18 ms` revocation, causal `A08` Pre-ANN proof, and `0/664` unauthorized Stage 4C citations. Wave 3.5 `C1`–`C3` `EXP-W35-C3-LIVE` closed all three exposed gaps — `GAP-SEC-01` BE live MongoDB fail-closed SSE/history/share recheck, `GAP-SEC-02` SAG live PG16 indexed-PK recheck [`4.20 ms` p50] + Redis epoch bump [`3.00 ms`] + mid-stream cancellation [`0.0%` canary leak], and `GAP-SEC-07` 5-layer `knowledge_eligible=True` Pre-ANN gate [`0/60` Top-5 `must_not_cite` violations, live 7-state `ATK-SEC-08 PASS`] — while preserving `44/44` Core-7 ACL DENY blocking; see `research-docs/Workspace/21-wave35-sag-hardening-and-errata.md`)*.
 - **Authorization:** `PLATFORM_OPERATOR` is a separate platform-scoped actor. The three persistent Organization/Project roles are `ADMIN`, `TEAM_LEADER` and `MEMBER`; effective access also requires active membership, assigned scope, resource ACL and lifecycle checks. Admin and Platform Operator receive no default confidential-content access.
 - **Rate Limiting:** API rate limiting to prevent abuse and brute-force attacks.
 - **Race Condition Prevention:** Redis Redlock for distributed locking.
