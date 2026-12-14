@@ -275,7 +275,7 @@ This table is a high-level screen map, not the final action-level permission mat
 |---|--------|-------------|
 | 1 | users | Represents a system user account with email, password hash (Bcrypt 12 rounds), full name, avatar, status (ACTIVE/SUSPENDED/PENDING_INVITE), and optional 2FA configuration. |
 | 2 | organizations | Represents a top-level organization (multi-tenant) with name, slug, plan (FREE/ENTERPRISE), and settings. |
-| 3 | projects | Represents a Project within an Organization. Created by any authenticated User with `OrganizationMembership=ACTIVE` in the matching trusted Organization Context; starts `PRIVATE`, with creator Project Membership and project-scoped `TEAM_LEADER` assignment bootstrapped atomically (`BR-07`, `2026-10-20` Project MVP Contract V1). |
+| 3 | projects | Represents a Project within an Organization. Created by any authenticated User with `OrganizationMembership=ACTIVE` in the matching trusted Organization Context; defaults to `PRIVATE` (`ADMIN` may explicitly select `PUBLIC` per `project.repository.ts`), with creator Project Membership and project-scoped `TEAM_LEADER` assignment bootstrapped atomically (`BR-07`, `2026-10-20` Project MVP Contract V1). |
 | 4 | teams | Represents a team within a project. Contains name, code, and references to organization and project. |
 | 5 | work_notes | Represents a daily work note capturing What/How/Why, blockers, next steps, and evidence. Linked to author, project and team, with an optional logical `taskId` reference to the Continuum Task API. Status: DRAFT or CONFIRMED. |
 | 6 | knowledge_objects | Represents a verified knowledge item with title, domain, category, content, lifecycle status (PROPOSED → UNDER_REVIEW → VERIFIED → ACTIVE → SUPERSEDED → DEPRECATED), version tracking, validity period, and review cadence. |
@@ -612,9 +612,9 @@ This table is a high-level screen map, not the final action-level permission mat
 - Project creation must not require an Admin, Team Leader or `project.create` grant.
 
 **Business Rules:**
-- Every newly created Project starts `PRIVATE`.
-- The creator is atomically added as an active Project Member and receives the project-scoped `TEAM_LEADER` assignment (`BR-07`).
-- Creation does not make the creator a Team Leader, Organization Admin, Project owner or Team, and grants no access to other Projects.
+- Every newly created Project defaults to `PRIVATE`; Organization `ADMIN` actors may explicitly select `PUBLIC` visibility (`visibility: input.visibility ?? 'PRIVATE'`).
+- The creator is atomically added as an active Project Member and receives the project-scoped `TEAM_LEADER` assignment for that created Project (`BR-07`).
+- Project creation grants `TEAM_LEADER` scope strictly for the newly created Project — it does not make the creator an Organization Admin, grant `TEAM_LEADER` on other Projects, or grant access to any other Project.
 - Organization Admin and Platform Operator roles do not grant access to Project content; content checks remain membership/scope/ACL based.
 
 **Functionalities:**
@@ -622,7 +622,7 @@ This table is a high-level screen map, not the final action-level permission mat
 **Normal case:**
 1. User fills in project name, code, and description.
 2. System validates the trusted Organization Context and active Organization Membership, then validates the input.
-3. System atomically creates the private Project, creator membership, scoped `MEMBER` assignment and audit event.
+3. System atomically creates the Project (defaulting to `PRIVATE`), creator membership, project-scoped `TEAM_LEADER` assignment (`BR-07`), and audit event.
 4. The system displays "Project created successfully."
 
 **Abnormal case:**
@@ -1372,7 +1372,7 @@ The Task use cases, exact field/status lifecycle, role-action matrix, API payloa
 - **Authentication:** JWT-based with access token (15min) and refresh token rotation (7 days).
 - **Password Storage:** Bcrypt 12 rounds for all password hashes.
 - **Two-Factor Authentication:** Optional TOTP-based 2FA.
-- **Pre-Retrieval ACL:** Application-level SQL scope resolution + Pre-ANN Qdrant payload permission filtering before vector similarity scoring to prevent cross-tenant data leakage *(Wave 3 Stage 4B `EXP-SEC-PHASE-E-LIVE-20261213` live verified `100.0%` ABR on `44/44` Core-7 + `11/11` synthetic DENY probes with `0.0%` leakage across `B1..B5`, `0.0%` FDR, `29.18 ms` revocation, causal `A08` Pre-ANN proof, and `0/664` unauthorized Stage 4C citations. Wave 3.5 `C1`–`C3` `EXP-W35-C3-LIVE` closed all three exposed gaps — `GAP-SEC-01` BE live MongoDB fail-closed SSE/history/share recheck, `GAP-SEC-02` SAG live PG16 indexed-PK recheck [`4.20 ms` p50] + Redis epoch bump [`3.00 ms`] + mid-stream cancellation [`0.0%` canary leak], and `GAP-SEC-07` 5-layer `knowledge_eligible=True` Pre-ANN gate [`0/60` Top-5 `must_not_cite` violations, live 7-state `ATK-SEC-08 PASS`] — while preserving `44/44` Core-7 ACL DENY blocking; see `research-docs/Workspace/21-wave35-sag-hardening-and-errata.md`)*.
+- **Pre-Retrieval ACL:** Application-level SQL scope resolution + Pre-ANN Qdrant payload permission filtering before vector similarity scoring to prevent cross-tenant data leakage *(Wave 3 Stage 4B `EXP-SEC-PHASE-E-LIVE-20261213` live verified `100.0%` ABR on `44/44` Core-7 + `11/11` synthetic DENY probes with `0.0%` leakage across `B1..B5`, `0.0%` FDR, `29.18 ms` revocation, causal `A08` Pre-ANN proof, and `0/664` unauthorized Stage 4C citations. Wave 3.5 `C1`–`C3` `EXP-W35-C3-LIVE` and subsequent independent-review remediations implement and verify within tested regression scope mitigations for `GAP-SEC-01` BE live MongoDB fail-closed SSE/history/share recheck, `GAP-SEC-02` SAG live PG16 indexed-PK recheck + Redis epoch invalidation + mid-stream cancellation, and `GAP-SEC-07` 5-layer `knowledge_eligible=True` Pre-ANN gate [`0/60` Top-5 `must_not_cite` violations, live 7-state `ATK-SEC-08 PASS`], while preserving `44/44` Core-7 ACL DENY blocking and disclosing bounded outbox propagation delays and `GAP-SEC-06` application-layer enforcement; see `research-docs/Workspace/21-wave35-sag-hardening-and-errata.md`)*.
 - **Authorization:** `PLATFORM_OPERATOR` is a separate platform-scoped actor. The three persistent Organization/Project roles are `ADMIN`, `TEAM_LEADER` and `MEMBER`; effective access also requires active membership, assigned scope, resource ACL and lifecycle checks. Admin and Platform Operator receive no default confidential-content access.
 - **Rate Limiting:** API rate limiting to prevent abuse and brute-force attacks.
 - **Race Condition Prevention:** Redis Redlock for distributed locking.
