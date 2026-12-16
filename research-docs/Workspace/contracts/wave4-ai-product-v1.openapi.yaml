@@ -1,0 +1,1621 @@
+openapi: 3.1.0
+info:
+  title: Continuum AI Wave 4 — AI Product Expansion API Contract
+  version: 1.0.0
+  description: >
+    Machine-readable OpenAPI 3.1.0 contract for Continuum AI Wave 4 covering all 27 new
+    BE/Gateway HTTP endpoints across Shared AI Feature Discovery, G06 Knowledge Search,
+    G12 Contextual Task AI Assistant, G09 Intelligent Knowledge Gap Detection, G13 Work Note
+    & Periodic Work Report Assistants, and G10 AI Handover Copilot.
+    All endpoints require server-resolved ACTIVE organization and ACTIVE project membership,
+    fail closed with 404 AI_FEATURE_DISABLED when their canonical BE feature flag is false,
+    emit Cache-Control: no-store (or private, no-store), and enforce X-CSRF-Token on all
+    cookie-authenticated POST/PUT/PATCH mutations.
+    Backward-compatible existing extensions documented in x-existing-route-extensions:
+    (1) DATN_BE POST /api/v1/capture/projects/{projectId}/work-reports/{reportId}/ai/auto-draft
+    (gated by AI_WORK_REPORT_ASSISTANT_ENABLED with hardened half-open period boundaries and
+    author attribution); (2) Internal SAG POST /api/v1/search (adds optional answer_mode:
+    "grounded" | "none", default "grounded", clamping as_of <= now_utc).
+tags:
+  - name: Shared AI
+    description: Runtime per-project AI feature availability discovery (replaces NEXT_PUBLIC_AI_* flags).
+  - name: G06 Knowledge Search
+    description: Semantic and hybrid knowledge search over eligible project knowledge (0 LLM generation calls).
+  - name: G12 Task Assistant
+    description: Read-only contextual task assistant separating MongoDB operational facts from verified SAG knowledge.
+  - name: G09 Knowledge Gap
+    description: Deterministic knowledge gap detection (knowledge_gap_findings) and explicit human DATN-413 gap records (knowledge_gaps).
+  - name: G13 Capture Assistant
+    description: Non-fabricating Work Note (G13a) and Periodic Work Report (G13b) draft proposal assistants (never auto-save/submit/approve).
+  - name: G10 Handover Copilot
+    description: Revision-bound and assignment-bound Handover Copilot (never mutates handover_revisions or Handover state machine).
+security:
+  - cookieAuth: []
+  - bearerAuth: []
+x-wave4-baselines:
+  SAG: ea56fee
+  BE: 1646d80
+  FE: 01ab59d
+  Dataset: 8946255
+  Document: 41890d0
+x-feature-flags:
+  defaultCodeState: false
+  flags:
+    - AI_KNOWLEDGE_SEARCH_ENABLED
+    - AI_TASK_ASSISTANT_ENABLED
+    - AI_KNOWLEDGE_GAP_ENABLED
+    - AI_KNOWLEDGE_GAP_EXPLANATION_ENABLED
+    - AI_WORK_NOTE_ASSISTANT_ENABLED
+    - AI_WORK_REPORT_ASSISTANT_ENABLED
+    - AI_HANDOVER_COPILOT_ENABLED
+x-existing-route-extensions:
+  captureAutoDraft:
+    method: POST
+    path: /api/v1/capture/projects/{projectId}/work-reports/{reportId}/ai/auto-draft
+    featureFlag: AI_WORK_REPORT_ASSISTANT_ENABLED
+    notes: Backward-compatible route hardened with [periodStart, periodEnd) half-open bounds, strict author attribution, 5-bucket classification, and <UNTRUSTED_ACTIVITY_DATA> prompt delimiters.
+  sagInternalSearch:
+    service: sag-laya-integration
+    method: POST
+    path: /api/v1/search
+    newRequestField:
+      name: answer_mode
+      enum: [grounded, none]
+      default: grounded
+    notes: >
+      When answer_mode="none", SAG sets llm=None (0 generation calls), skips synthesize_search_answer
+      and save_exploration, enforces pre-ANN ACL + knowledge_eligible=true + version gate +
+      filter_live_authorized_sections fail-closed (reusing the request AsyncSession), runs post-ACL
+      search_only_calibration v2 (isolating Tier-1/2 DF/IDF statistics from Tier-3 WORK_REPORT),
+      coalesces query embeddings strictly on (model_signature, exact_text) without cross-principal
+      result sharing, and clamps as_of <= now_utc. Direct Continuum SAG JWTs carry iss="continuum-sag-session",
+      aud="sag-api", Redis boot nonce p_inst, and principal revocation epochs p_epochs checked in one
+      pooled MGET against shared namespace continuum:sag:principal_rev (0s revocation window; 401 on
+      revoke/flush; fail-closed 503 on Redis outage).
+paths:
+  /api/v1/ai-chat/projects/{projectId}/ai-features:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    get:
+      operationId: getProjectAiFeatures
+      tags: [Shared AI]
+      summary: Discover enabled Wave 4 AI features for an active project member
+      description: >
+        Returns the runtime feature availability map backed by AiFeatureFlagsService.
+        Denies non-members, non-member Organization Managers (Trap 5), Platform Operators,
+        outsiders, archived projects, and projectId="all" with 404 PROJECT_NOT_FOUND.
+      responses:
+        '200':
+          description: Feature availability flags for the resolved project
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiFeatureAvailabilityDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/ai-chat/projects/{projectId}/knowledge-search:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: searchProjectKnowledge
+      tags: [G06 Knowledge Search]
+      summary: Semantic and hybrid knowledge search (0 LLM generation calls)
+      description: >
+        Calls SAG POST /api/v1/search with answer_mode="none" and save_exploration=false,
+        followed by fail-closed BE Continuum source re-authorization. Rejects WORK_NOTE and asOf
+        with 400 VALIDATION_FAILED. Returns uniform empty payload on no-match vs ACL-filtered
+        to prevent count oracles.
+      x-feature-flag: AI_KNOWLEDGE_SEARCH_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KnowledgeSearchRequestDto'
+      responses:
+        '200':
+          description: Authorized search results (generationCalls is always 0)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSearchResponseDto'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCsrf'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/ai-chat/projects/{projectId}/knowledge-search/resolve-source:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: resolveProjectKnowledgeSearchSource
+      tags: [G06 Knowledge Search]
+      summary: Re-validate live access to a search source before opening or handing off to AI Chat
+      x-feature-flag: AI_KNOWLEDGE_SEARCH_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KnowledgeSearchResolveSourceRequestDto'
+      responses:
+        '200':
+          description: Live-authorized source navigation descriptor
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSearchResolveSourceResponseDto'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCsrf'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/ai-chat/projects/{projectId}/tasks/{taskId}/assistant/context:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/taskId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    get:
+      operationId: getTaskAssistantContext
+      tags: [G12 Task Assistant]
+      summary: Load authoritative operational context for a Task (0 SAG/LLM calls)
+      x-feature-flag: AI_TASK_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Authoritative Task operational snapshot, linked eligible sources, and count-only unreviewed notes
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskAssistantContextDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/ai-chat/projects/{projectId}/tasks/{taskId}/assistant:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/taskId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: askTaskAssistant
+      tags: [G12 Task Assistant]
+      summary: Ask a read-only contextual question about a Task
+      description: >
+        Separates deterministic MongoDB OPERATIONAL_FACT answers (0 SAG citations) from
+        VERIFIED_KNOWLEDGE answers backed by SAG. Deterministically refuses write/transfer/approval
+        prompts with reasonCode ACTION_NOT_PERMITTED_FOR_AI (0 LLM calls, 0 DB writes).
+      x-feature-flag: AI_TASK_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AskTaskAssistantRequestDto'
+      responses:
+        '200':
+          description: Provenance-separated Task Assistant response
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskAssistantResponseDto'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCsrf'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/findings:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    get:
+      operationId: listKnowledgeGapFindings
+      tags: [G09 Knowledge Gap]
+      summary: List viewer-reauthorized deterministic Knowledge Gap findings
+      description: >
+        Team Leaders and in-scope Coordinators receive project-wide authorized findings and
+        projectSummary. Regular Project Members receive ENTITY_SCOPED findings with
+        projectSummary=null (zero count oracle). Single source of truth for G10 via handoverId.
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      parameters:
+        - name: handoverId
+          in: query
+          schema: { type: string }
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: severity
+          in: query
+          schema: { type: string, enum: [CRITICAL, HIGH, MEDIUM, LOW] }
+        - name: statusClass
+          in: query
+          schema:
+            type: string
+            enum: [CONFIRMED_VIOLATION, POTENTIAL_IMPROVEMENT, INSUFFICIENT_INFORMATION, EVALUATION_UNAVAILABLE]
+        - name: lifecycleState
+          in: query
+          schema: { type: string, enum: [ACTIVE, CLEARED, REOPENED] }
+        - name: entityType
+          in: query
+          schema: { type: string }
+        - name: search
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Re-authorized finding list and scoped summary
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeGapFindingListResponseDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/detect:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: runKnowledgeGapDetection
+      tags: [G09 Knowledge Gap]
+      summary: Trigger deterministic G09 detection run (Leader / in-scope Coordinator only, 0 LLM calls)
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                handoverId:
+                  type: string
+      responses:
+        '200':
+          description: Detection run summary and viewer-authorized findings
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/findings/{findingId}:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/findingId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    get:
+      operationId: getKnowledgeGapFinding
+      tags: [G09 Knowledge Gap]
+      summary: Read detail of a single live-reauthorized finding
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Live-enriched finding detail and viewer authorizedActions
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeGapFindingDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/findings/{findingId}/recheck:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/findingId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: recheckKnowledgeGapFinding
+      tags: [G09 Knowledge Gap]
+      summary: Re-evaluate live authoritative facts for a finding before clearing or keeping active
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Updated finding after live re-evaluation
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeGapFindingDto'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/findings/{findingId}/explain:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/findingId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: explainKnowledgeGapFinding
+      tags: [G09 Knowledge Gap]
+      summary: Explain a finding (deterministic explanation always available; optional LLM behind AI_KNOWLEDGE_GAP_EXPLANATION_ENABLED)
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Deterministic explanation plus optional non-mutating AI explanation
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCsrf'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/findings/{findingId}/remediate:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/findingId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/idempotencyKeyHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: remediateKnowledgeGapFinding
+      tags: [G09 Knowledge Gap]
+      summary: Execute an explicit human-confirmed remediation action via existing domain workflows
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expectedVersion]
+              properties:
+                action:
+                  type: string
+                  enum: [CREATE_GAP_RECORD, CREATE_REMEDIATION_TASK, RETRY_INDEXING]
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+                title:
+                  type: string
+                description:
+                  type: string
+                reason:
+                  type: string
+                  enum: [INSUFFICIENT_EVIDENCE, REQUIRED_KNOWLEDGE_MISSING, REQUIRED_KNOWLEDGE_OVERDUE]
+      responses:
+        '200':
+          description: Remediation result from the authoritative domain workflow
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/records:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    get:
+      operationId: listKnowledgeGapRecords
+      tags: [G09 Knowledge Gap]
+      summary: List formal DATN-413 R0.8 knowledge_gaps records with live per-viewer reference re-authorization
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Formal DATN-413 Knowledge Gap records
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+    post:
+      operationId: createKnowledgeGapRecord
+      tags: [G09 Knowledge Gap]
+      summary: Explicitly submit a formal DATN-413 R0.8 knowledge_gaps record (status OPEN)
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      parameters:
+        - $ref: '#/components/parameters/csrfHeader'
+        - $ref: '#/components/parameters/idempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKnowledgeGapRecordRequestDto'
+      responses:
+        '201':
+          description: Created formal DATN-413 Knowledge Gap record
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCsrf'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/records/{recordId}:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/recordId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    patch:
+      operationId: updateKnowledgeGapRecord
+      tags: [G09 Knowledge Gap]
+      summary: Update a formal DATN-413 record (OPEN -> IN_PROGRESS, assignment by Leader, expectedVersion CAS)
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { type: integer, minimum: 1 }
+                status: { type: string, enum: [OPEN, IN_PROGRESS] }
+                assigneeUserId: { type: [string, 'null'] }
+                title: { type: string }
+                description: { type: string }
+      responses:
+        '200':
+          description: Updated formal DATN-413 record
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/projects/{projectId}/knowledge-gaps/records/{recordId}/resolve:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/recordId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: resolveKnowledgeGapRecord
+      tags: [G09 Knowledge Gap]
+      summary: Explicitly resolve a formal DATN-413 record (Assignee or Leader only; RESOLVED only, no IGNORED)
+      x-feature-flag: AI_KNOWLEDGE_GAP_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion, resolutionOutcome, resolutionNote]
+              properties:
+                expectedVersion: { type: integer, minimum: 1 }
+                resolutionOutcome: { type: string, enum: [RESOLVED] }
+                resolutionNote: { type: string, minLength: 1 }
+                references:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        '200':
+          description: Resolved DATN-413 record with resolver identity and timestamp
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/capture/projects/{projectId}/assistant/work-notes/propose:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: proposeWorkNoteAssistant
+      tags: [G13 Capture Assistant]
+      summary: Generate a non-mutating, revision-bound G13a Work Note proposal
+      description: >
+        Supports structure, clarify, detect_missing, and suggest_references for both v1_fields and
+        v2_markdown schemas. Strictly non-fabricating; authorized reference suggestions use
+        AiEvidenceService.retrieve (0 LLM calls, Tier-4 excluded, autoAttached=false).
+      x-feature-flag: AI_WORK_NOTE_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkNoteProposeRequestDto'
+      responses:
+        '200':
+          description: Revision-bound Work Note proposal (requiresExplicitSave=true)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Blocked by Pre-LLM sensitive data gateway
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/capture/projects/{projectId}/assistant/work-notes/proposals/{proposalId}/apply:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/proposalId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: applyWorkNoteAssistantProposal
+      tags: [G13 Capture Assistant]
+      summary: Selectively merge chosen Work Note sections/references into an unsaved draft buffer (0 DB writes)
+      x-feature-flag: AI_WORK_NOTE_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkNoteApplyProposalRequestDto'
+      responses:
+        '200':
+          description: Merged unsaved draft buffer (requiresExplicitSave=true)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/capture/projects/{projectId}/assistant/work-notes/proposals/{proposalId}/discard:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/proposalId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: discardWorkNoteAssistantProposal
+      tags: [G13 Capture Assistant]
+      summary: Discard an ephemeral Work Note proposal (owner-only, 0 DB writes)
+      x-feature-flag: AI_WORK_NOTE_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Proposal discarded
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  discarded: { type: boolean }
+                  proposalId: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+
+  /api/v1/capture/projects/{projectId}/assistant/work-reports/{reportId}/propose:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/reportId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: proposeWorkReportAssistant
+      tags: [G13 Capture Assistant]
+      summary: Generate or improve a grounded G13b Periodic Work Report proposal
+      description: >
+        Author-only, editable reports only (DRAFT | OVERDUE | CHANGES_REQUESTED). Enforces strict
+        half-open [periodStart, periodEnd) boundaries, strict author attribution, 5-bucket
+        classification, provenance separation, and zero fabricated hours/metrics.
+      x-feature-flag: AI_WORK_REPORT_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkReportProposeRequestDto'
+      responses:
+        '200':
+          description: Grounded Periodic Work Report proposal (requiresExplicitSave=true)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/capture/projects/{projectId}/assistant/work-reports/{reportId}/proposals/{proposalId}/apply:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/reportId'
+      - $ref: '#/components/parameters/proposalId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: applyWorkReportAssistantProposal
+      tags: [G13 Capture Assistant]
+      summary: Selectively apply Work Report sections into unsaved editor buffer (checks live DB version + hash, 0 DB writes)
+      x-feature-flag: AI_WORK_REPORT_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkReportApplyProposalRequestDto'
+      responses:
+        '200':
+          description: Merged unsaved report draft buffer (requiresExplicitSave=true)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/capture/projects/{projectId}/assistant/work-reports/{reportId}/proposals/{proposalId}/discard:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/reportId'
+      - $ref: '#/components/parameters/proposalId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: discardWorkReportAssistantProposal
+      tags: [G13 Capture Assistant]
+      summary: Discard an ephemeral Periodic Work Report proposal (author-only, 0 DB writes)
+      x-feature-flag: AI_WORK_REPORT_ASSISTANT_ENABLED
+      x-gateway-upstream: AI_ENGINE_SERVICE_URL
+      responses:
+        '200':
+          description: Proposal discarded
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  discarded: { type: boolean }
+                  proposalId: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+
+  /api/v1/handover/projects/{projectId}/handovers/{handoverId}/copilot:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/handoverId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    get:
+      operationId: getHandoverCopilotWorkspace
+      tags: [G10 Handover Copilot]
+      summary: Load live-reauthorized Handover Copilot workspace (0 LLM calls)
+      description: >
+        Scoped to current SUCCESSOR (B), COORDINATOR (D/Leader), or DEPARTING (A). Denies
+        replaced successor (B_old), unrelated member (C), non-member Org Manager (OD-G10-03),
+        outsider, and Platform Operator with 404/401. Embeds G09 findings as single source of truth.
+        On COMPLETED handovers, returns read-only capabilities (canAskAi=true, canTrackReadingProgress=true
+        for SUCCESSOR, canGeneratePlan=false, canReviewPlan=false, canSubmitClarification=false);
+        localized clarification suggestions include templateKey and templateParams.
+      x-feature-flag: AI_HANDOVER_COPILOT_ENABLED
+      x-gateway-upstream: HANDOVER_SERVICE_URL
+      responses:
+        '200':
+          description: Revision-bound and assignment-bound Handover Copilot workspace
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/handover/projects/{projectId}/handovers/{handoverId}/copilot/plans:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/handoverId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/idempotencyKeyHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: generateHandoverCopilotPlan
+      tags: [G10 Handover Copilot]
+      summary: Generate an ordered reading plan bound to current revision and assignmentVersion
+      x-feature-flag: AI_HANDOVER_COPILOT_ENABLED
+      x-gateway-upstream: HANDOVER_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevisionId, expectedAssignmentVersion]
+              properties:
+                expectedRevisionId: { type: string }
+                expectedAssignmentVersion: { type: integer, minimum: 1 }
+                includeProjectSearchEnrichment: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Generated data-minimized reading plan (live-hydrated for caller)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+  /api/v1/handover/projects/{projectId}/handovers/{handoverId}/copilot/plans/{planId}/review:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/handoverId'
+      - $ref: '#/components/parameters/planId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/idempotencyKeyHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: reviewHandoverCopilotPlan
+      tags: [G10 Handover Copilot]
+      summary: Record optional advisory Coordinator review on a Copilot reading plan (OD-G10-02)
+      x-feature-flag: AI_HANDOVER_COPILOT_ENABLED
+      x-gateway-upstream: HANDOVER_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedPlanVersion, expectedRevisionId, expectedAssignmentVersion, outcome, note]
+              properties:
+                expectedPlanVersion: { type: integer, minimum: 1 }
+                expectedRevisionId: { type: string }
+                expectedAssignmentVersion: { type: integer, minimum: 1 }
+                outcome: { type: string, enum: [APPROVED, CHANGES_REQUESTED, REJECTED] }
+                note: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: Updated advisory review state (isMandatory is always false)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/handover/projects/{projectId}/handovers/{handoverId}/copilot/plans/{planId}/reading-progress:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/handoverId'
+      - $ref: '#/components/parameters/planId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    put:
+      operationId: updateHandoverCopilotReadingProgress
+      tags: [G10 Handover Copilot]
+      summary: Update personal reading marker for current Successor B (strictly separate from acceptance)
+      x-feature-flag: AI_HANDOVER_COPILOT_ENABLED
+      x-gateway-upstream: HANDOVER_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevisionId, expectedAssignmentVersion, stepId, state]
+              properties:
+                expectedRevisionId: { type: string }
+                expectedAssignmentVersion: { type: integer, minimum: 1 }
+                stepId: { type: string }
+                state: { type: string, enum: [UNREAD, OPENED, READ] }
+      responses:
+        '200':
+          description: Updated private reading progress (acceptanceAffected is always false)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/handover/projects/{projectId}/handovers/{handoverId}/copilot/clarifications:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/handoverId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/ifMatchHeader'
+      - $ref: '#/components/parameters/idempotencyKeyHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: submitHandoverCopilotClarification
+      tags: [G10 Handover Copilot]
+      summary: Explicitly submit an item-bound clarification follow-up as Successor B (delegates to NEEDS_CLARIFICATION, OD-G10-01)
+      x-feature-flag: AI_HANDOVER_COPILOT_ENABLED
+      x-gateway-upstream: HANDOVER_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revisionId, assignmentVersion, itemId, contentVersion, question]
+              properties:
+                revisionId: { type: string }
+                assignmentVersion: { type: integer, minimum: 1 }
+                itemId: { type: string }
+                contentVersion: { type: integer, minimum: 1 }
+                question: { type: string, minLength: 1 }
+      responses:
+        '201':
+          description: Created official KNOWLEDGE_GAP follow-up via HandoverWorkflowService
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+
+  /api/v1/handover/projects/{projectId}/handovers/{handoverId}/copilot/ask:
+    parameters:
+      - $ref: '#/components/parameters/projectId'
+      - $ref: '#/components/parameters/handoverId'
+      - $ref: '#/components/parameters/organizationHeader'
+      - $ref: '#/components/parameters/csrfHeader'
+      - $ref: '#/components/parameters/requestIdHeader'
+    post:
+      operationId: askHandoverCopilot
+      tags: [G10 Handover Copilot]
+      summary: Ask a grounded Handover question (private per-user session, deterministic autonomous-action refusal)
+      description: >
+        Allowed on OPEN and COMPLETED (read-only) handovers for authorized current participants;
+        blocked with 409 HANDOVER_CANCELLED on CANCELLED handovers and 404 for replaced successor B_old.
+        Deterministically refuses autonomous mutations and EN/VI post-completion reopen or published-revision
+        modification prompts with answerStatus="ACTION_NOT_PERMITTED", suggestedActions=[], and 0 LLM calls.
+      x-feature-flag: AI_HANDOVER_COPILOT_ENABLED
+      x-gateway-upstream: HANDOVER_SERVICE_URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revisionId, assignmentVersion, question]
+              properties:
+                revisionId: { type: string }
+                assignmentVersion: { type: integer, minimum: 1 }
+                question: { type: string, minLength: 1, maxLength: 2000 }
+                history:
+                  type: array
+                  maxItems: 10
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [role, content]
+                    properties:
+                      role: { type: string, enum: [user, assistant] }
+                      content: { type: string }
+      responses:
+        '200':
+          description: Grounded Handover Copilot answer or deterministic ACTION_NOT_PERMITTED refusal
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenCsrf'
+        '404':
+          $ref: '#/components/responses/NotFoundOrDisabled'
+        '409':
+          $ref: '#/components/responses/StaleContext'
+        '503':
+          $ref: '#/components/responses/FailClosedUnavailable'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: continuum_access_token
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  headers:
+    CacheControlNoStore:
+      description: Mandatory no-store cache directive on all Wave 4 AI endpoints (S-HDR-01)
+      schema:
+        type: string
+        example: no-store
+
+  parameters:
+    projectId:
+      name: projectId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+    taskId:
+      name: taskId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+    findingId:
+      name: findingId
+      in: path
+      required: true
+      schema: { type: string }
+    recordId:
+      name: recordId
+      in: path
+      required: true
+      schema: { type: string }
+    proposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema: { type: string }
+    reportId:
+      name: reportId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+    handoverId:
+      name: handoverId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+    planId:
+      name: planId
+      in: path
+      required: true
+      schema: { type: string }
+    organizationHeader:
+      name: X-Organization-Id
+      in: header
+      required: false
+      schema: { type: string }
+    csrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: Mandatory on cookie-authenticated POST/PUT/PATCH calls (403 CSRF_INVALID otherwise).
+      schema: { type: string }
+    idempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string }
+    ifMatchHeader:
+      name: If-Match
+      in: header
+      required: false
+      schema: { type: string }
+    requestIdHeader:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema: { type: string }
+
+  responses:
+    ValidationFailed:
+      description: 400 VALIDATION_FAILED (invalid fields, unsupported filter such as WORK_NOTE/asOf, or unknown/spoofed body key)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    Unauthorized:
+      description: 401 AUTHENTICATION_FAILED (unauthenticated, suspended/removed session, or invalid platform scope)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    ForbiddenCsrf:
+      description: 403 CSRF_INVALID (missing or invalid X-CSRF-Token on cookie-authenticated mutation)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    Forbidden:
+      description: 403 Forbidden (CSRF invalid or caller lacks role/ownership authority for the requested action)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    NotFound:
+      description: 404 PROJECT_NOT_FOUND / resource not accessible
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    NotFoundOrDisabled:
+      description: 404 AI_FEATURE_DISABLED, PROJECT_NOT_FOUND, or entity not accessible to viewer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    StaleContext:
+      description: 409 STALE_CONTEXT / VERSION_CONFLICT / HANDOVER_NOT_OPEN
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    Conflict:
+      description: 409 Conflict (duplicate idempotency payload mismatch, active lease, or non-editable state)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+    FailClosedUnavailable:
+      description: 503 KNOWLEDGE_SOURCE_AUTHORIZATION_UNAVAILABLE, REDIS_UNAVAILABLE (H-05, Retry-After 1s, Cache-Control no-store), or AI_ENGINE_UNAVAILABLE (fail-closed)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SanitizedErrorDto'
+
+  schemas:
+    SanitizedErrorDto:
+      type: object
+      properties:
+        statusCode: { type: integer }
+        code: { type: string }
+        message: { type: string }
+
+    AiProvenance:
+      type: string
+      enum: [OPERATIONAL_FACT, VERIFIED_KNOWLEDGE, USER_PROVIDED, UNREVIEWED_CONTENT]
+
+    AiFeatureAvailabilityDto:
+      type: object
+      required: [projectId, features]
+      properties:
+        projectId: { type: string }
+        features:
+          type: object
+          required:
+            - KNOWLEDGE_SEARCH
+            - TASK_ASSISTANT
+            - KNOWLEDGE_GAP
+            - KNOWLEDGE_GAP_EXPLANATION
+            - WORK_NOTE_ASSISTANT
+            - WORK_REPORT_ASSISTANT
+            - HANDOVER_COPILOT
+          properties:
+            KNOWLEDGE_SEARCH: { type: boolean }
+            TASK_ASSISTANT: { type: boolean }
+            KNOWLEDGE_GAP: { type: boolean }
+            KNOWLEDGE_GAP_EXPLANATION: { type: boolean }
+            WORK_NOTE_ASSISTANT: { type: boolean }
+            WORK_REPORT_ASSISTANT: { type: boolean }
+            HANDOVER_COPILOT: { type: boolean }
+
+    KnowledgeSearchRequestDto:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query: { type: string, minLength: 1, maxLength: 4000 }
+        filters:
+          type: object
+          additionalProperties: false
+          properties:
+            sourceTypes:
+              type: array
+              maxItems: 3
+              uniqueItems: true
+              items:
+                type: string
+                enum: [PROJECT_DOCUMENT, WORK_REPORT, SAG_DOCUMENT]
+            taskId: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+            versionNo: { type: integer, minimum: 1, maximum: 10000 }
+        page: { type: integer, minimum: 1, maximum: 20, default: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 20, default: 10 }
+
+    KnowledgeSearchResponseDto:
+      type: object
+      required: [query, items, pagination, disposition, revokedBySecurityGuard, degraded, generationCalls]
+      properties:
+        requestId: { type: [string, 'null'] }
+        query: { type: string }
+        items:
+          type: array
+          items: { type: object }
+        pagination:
+          type: object
+          properties:
+            page: { type: integer }
+            pageSize: { type: integer }
+            total: { type: integer }
+            totalPages: { type: integer }
+            hasNext: { type: boolean }
+            hasPrevious: { type: boolean }
+            boundedMaxResults: { type: integer }
+        disposition: { type: string, enum: [EVIDENCE_FOUND, NO_EVIDENCE, WITHHELD] }
+        reasonCode: { type: [string, 'null'] }
+        limitations:
+          type: array
+          items: { type: string }
+        revokedBySecurityGuard: { type: boolean }
+        degraded: { type: boolean }
+        generationCalls: { type: integer, const: 0 }
+
+    KnowledgeSearchResolveSourceRequestDto:
+      type: object
+      additionalProperties: false
+      required: [sagDocumentId]
+      properties:
+        sagDocumentId: { type: string, minLength: 1, maxLength: 160 }
+        documentVersionId: { type: string, minLength: 1, maxLength: 160 }
+        versionNo: { type: integer, minimum: 1, maximum: 10000 }
+
+    KnowledgeSearchResolveSourceResponseDto:
+      type: object
+      required: [authorized, projectId, source, navigation, resolvedAt]
+      properties:
+        authorized: { type: boolean }
+        projectId: { type: string }
+        source: { type: object }
+        navigation: { type: object }
+        resolvedAt: { type: string, format: date-time }
+
+    TaskAssistantContextDto:
+      type: object
+      required: [context, task, handoverRelations, linkedSources, unreviewedNotesCount, suggestedQuestions]
+      properties:
+        requestId: { type: [string, 'null'] }
+        context: { type: object }
+        task: { type: object }
+        handoverRelations: { type: array, items: { type: object } }
+        linkedSources: { type: array, items: { type: object } }
+        unreviewedNotesCount: { type: integer, minimum: 0 }
+        operationalRefs: { type: array, items: { type: object } }
+        suggestedQuestions: { type: array, items: { type: string } }
+
+    AskTaskAssistantRequestDto:
+      type: object
+      required: [question]
+      properties:
+        question: { type: string, minLength: 1, maxLength: 2000 }
+        expectedContextRevision: { type: [string, 'null'] }
+        strictRevisionCheck: { type: boolean, default: false }
+
+    TaskAssistantResponseDto:
+      type: object
+      required: [sections, taskContext, linkedSources, contextRefreshed]
+      properties:
+        requestId: { type: [string, 'null'] }
+        answer: { type: string }
+        disposition: { type: string }
+        citations: { type: array, items: { type: object } }
+        sections: { type: array, items: { type: object } }
+        taskContext: { type: object }
+        linkedSources: { type: array, items: { type: object } }
+        contextRefreshed: { type: boolean }
+        reasonCode: { type: [string, 'null'] }
+        revokedBySecurityGuard: { type: boolean }
+        degraded: { type: boolean }
+
+    KnowledgeGapFindingDto:
+      type: object
+      properties:
+        findingId: { type: string }
+        findingKey: { type: string }
+        ruleId: { type: string }
+        ruleVersion: { type: string }
+        severity: { type: string, enum: [CRITICAL, HIGH, MEDIUM, LOW] }
+        statusClass:
+          type: string
+          enum: [CONFIRMED_VIOLATION, POTENTIAL_IMPROVEMENT, INSUFFICIENT_INFORMATION, EVALUATION_UNAVAILABLE]
+        lifecycleState: { type: string, enum: [ACTIVE, CLEARED, REOPENED] }
+        version: { type: integer }
+
+    KnowledgeGapFindingListResponseDto:
+      type: object
+      properties:
+        projectId: { type: string }
+        scopeLevel: { type: string, enum: [PROJECT_WIDE, ENTITY_SCOPED] }
+        evaluationStatus: { type: string }
+        canRunDetection: { type: boolean }
+        projectSummary: { type: [object, 'null'] }
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeGapFindingDto'
+
+    CreateKnowledgeGapRecordRequestDto:
+      type: object
+      required: [title, reason]
+      properties:
+        title: { type: string, minLength: 1 }
+        description: { type: string }
+        reason:
+          type: string
+          enum: [INSUFFICIENT_EVIDENCE, REQUIRED_KNOWLEDGE_MISSING, REQUIRED_KNOWLEDGE_OVERDUE]
+        severity: { type: string, enum: [CRITICAL, HIGH, MEDIUM, LOW] }
+        sourceFindingId: { type: string }
+        references: { type: array, items: { type: object } }
+
+    WorkNoteProposeRequestDto:
+      type: object
+      additionalProperties: false
+      required: [operationId, baseDraftRevision, baseContentHash, action, editorSchema, draft]
+      properties:
+        operationId: { type: string }
+        taskId: { type: string }
+        noteId: { type: string }
+        draftId: { type: string }
+        baseDraftRevision: { type: integer, minimum: 0 }
+        baseContentHash: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        action: { type: string, enum: [structure, clarify, detect_missing, suggest_references] }
+        editorSchema: { type: string, enum: [v1_fields, v2_markdown] }
+        draft: { type: object }
+        instruction: { type: string, maxLength: 1000 }
+        language: { type: string, enum: [en, vi] }
+        includeReferenceSuggestions: { type: boolean }
+
+    WorkNoteApplyProposalRequestDto:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedBaseDraftRevision, currentDraftRevision, currentContentHash, selectedSectionIds, currentDraft]
+      properties:
+        operationId: { type: string }
+        expectedBaseDraftRevision: { type: integer, minimum: 0 }
+        currentDraftRevision: { type: integer, minimum: 0 }
+        currentContentHash: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        selectedSectionIds: { type: array, items: { type: string } }
+        selectedReferenceIds: { type: array, items: { type: string } }
+        applyTitle: { type: boolean }
+        currentDraft: { type: object }
+
+    WorkReportProposeRequestDto:
+      type: object
+      additionalProperties: false
+      required: [operationId, action, baseReportVersion, baseContentHash]
+      properties:
+        operationId: { type: string }
+        action: { type: string, enum: [generate, improve, regenerate] }
+        baseReportVersion: { type: integer, minimum: 1 }
+        baseContentHash: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        language: { type: string, enum: [en, vi] }
+        periodStart: { type: string, format: date-time }
+        periodEnd: { type: string, format: date-time }
+        timezone: { type: string }
+        currentDraft: { type: object }
+
+    WorkReportApplyProposalRequestDto:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedBaseReportVersion, currentContentHash, selectedSectionIds]
+      properties:
+        operationId: { type: string }
+        expectedBaseReportVersion: { type: integer, minimum: 1 }
+        currentContentHash: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+        selectedSectionIds: { type: array, items: { type: string } }
+        mode: { type: string, enum: [replace_selected, append_selected] }
+        currentDraft: { type: object }
+
+    WorkNoteMissingInfoItem:
+      type: object
+      required: [code, field, sectionId, label, detail, severity]
+      properties:
+        code: { type: string }
+        field:
+          type: string
+          enum:
+            - summary
+            - problemOrContext
+            - rootCause
+            - resolutionOrDecision
+            - validation
+            - deploymentStatus
+            - followUp
+            - limitations
+        sectionId: { type: string }
+        label: { type: string }
+        detail: { type: string }
+        severity: { type: string, enum: [HIGH, MEDIUM, LOW] }
+
+    HandoverCopilotClarificationSuggestionDto:
+      type: object
+      required: [id, question]
+      properties:
+        id: { type: string }
+        itemId: { type: [string, 'null'] }
+        question: { type: string }
+        reason: { type: string }
+        templateKey: { type: string }
+        templateParams:
+          type: object
+          additionalProperties: { type: string }
