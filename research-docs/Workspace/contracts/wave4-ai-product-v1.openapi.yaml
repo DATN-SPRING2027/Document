@@ -482,7 +482,7 @@ paths:
                   enum: [INSUFFICIENT_EVIDENCE, REQUIRED_KNOWLEDGE_MISSING, REQUIRED_KNOWLEDGE_OVERDUE]
       responses:
         '200':
-          description: Remediation result from the authoritative domain workflow
+          description: Non-creating remediation outcome (idempotent replay, RETRY_INDEXING queued, or existing link reused)
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
@@ -490,6 +490,51 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [outcome, action, replayed]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [REPLAYED, QUEUED, REUSED, NOOP]
+                  action:
+                    type: string
+                    enum: [CREATE_GAP_RECORD, CREATE_REMEDIATION_TASK, RETRY_INDEXING]
+                  replayed:
+                    type: boolean
+                  finding:
+                    type: object
+                  createdRecordId:
+                    type: string
+                    nullable: true
+                  createdTaskId:
+                    type: string
+                    nullable: true
+        '201':
+          description: Created a new formal DATN-413 Knowledge Gap record or remediation Task (outcome == CREATED)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, action, replayed]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [CREATED]
+                  action:
+                    type: string
+                    enum: [CREATE_GAP_RECORD, CREATE_REMEDIATION_TASK]
+                  replayed:
+                    type: boolean
+                  finding:
+                    type: object
+                  createdRecordId:
+                    type: string
+                    nullable: true
+                  createdTaskId:
+                    type: string
+                    nullable: true
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
@@ -542,8 +587,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateKnowledgeGapRecordRequestDto'
       responses:
-        '201':
-          description: Created formal DATN-413 Knowledge Gap record
+        '200':
+          description: Idempotent replay returning the previously created formal DATN-413 Knowledge Gap record (replayed == true)
           headers:
             Cache-Control:
               $ref: '#/components/headers/CacheControlNoStore'
@@ -551,6 +596,29 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [record, replayed]
+                properties:
+                  record:
+                    type: object
+                  replayed:
+                    type: boolean
+                    enum: [true]
+        '201':
+          description: Created formal DATN-413 Knowledge Gap record (replayed == false)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [record, replayed]
+                properties:
+                  record:
+                    type: object
+                  replayed:
+                    type: boolean
+                    enum: [false]
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
